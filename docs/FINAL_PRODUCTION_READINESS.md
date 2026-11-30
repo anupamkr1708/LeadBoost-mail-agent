@@ -2,7 +2,9 @@
 
 This is the single readiness document for the repository. It separates what has been demonstrated, and how, from what is only implemented or still unknown. Read sections 1 to 7 for the current state. Appendix A preserves the earlier hardening record (sessions 1 to 4) because its root-cause analyses remain useful; the verification statuses written there were true at the time and are **superseded by the ledger below**.
 
-Related: [system design](architecture/SYSTEM_DESIGN.md), [testing](TESTING.md), [deployment](DEPLOYMENT.md), [runbook](C13_DEPLOYMENT_RUNBOOK.md).
+Related: [system design](architecture/SYSTEM_DESIGN.md), [testing](TESTING.md), [deployment](DEPLOYMENT.md), [runbook](C13_DEPLOYMENT_RUNBOOK.md), [operator alerts](OPERATOR_ALERTS.md), [bounce memo](BOUNCE_HANDLING_MEMO.md), [opt-out trace](OPTOUT_SUPPRESSION_TRACE.md), [data retention](DATA_RETENTION.md), [sending-domain checklist](SENDING_DOMAIN_CHECKLIST.md).
+
+> **Reading note (added with the V6B documentation refresh).** Sections 2 to 4 are a dated snapshot taken before the C9.5 work and are kept as the historical record. **Section 3A lists what changed since.** Where section 5 or 7 below was wrong, it has been corrected in place.
 
 ## 1. Evidence classes
 
@@ -51,6 +53,17 @@ The classes are never merged. In particular, a passing test is not a hosted obse
 | Deployed request, full dispatch lifecycle and receipt of a message | `NOT VERIFIED` | Hosted end-to-end delivery has not been demonstrated |
 | Throughput, latency, availability, RTO and RPO | `NOT VERIFIED` | Never measured; no benchmark artifact exists |
 
+## 3A. Changes since the snapshot (behaviour only; dated test counts live in the LeadBoost-saas `docs/evidence` records)
+
+| Change | Evidence class | Note |
+|---|---|---|
+| **C9.5 managed-reply exact-content approval**: a held draft is shown, the exact reviewed subject/body are approved by SHA-256, and the worker re-checks that digest immediately before SMTP; migration 013 adds the approval columns and its release gate refuses (exit 4) while legacy managed replies are unresolved | `CI VERIFIED` (merged via PR #28 after its CI checks passed, as recorded by the owner; the runs were not re-read in this documentation pass), `LOCAL E2E VERIFIED` by the owner (operator-reported, not recorded), hosted `NOT VERIFIED` | Rollout order and rollback: LeadBoost `backend/docs/C9_5_ROLLOUT_RUNBOOK.md`. Rehearsed on synthetic data only (migrations 010 to 013 on a disposable PostgreSQL) |
+| Reply-draft routes accept keys that contain `/` (`{idempotency_key:path}`); the worker's idle loop sleeps in one-second slices so a stop signal is honoured promptly | `CI VERIFIED` (PR #30's four CI jobs passed, as recorded by the owner; not re-read here) | The C9.1 status route `GET /outreach-actions/{idempotency_key}` still does **not** accept `/` (backlog, issue #21); not needed while LeadBoost keys are `reply:` plus 40 hex |
+| Held drafts never expire | `KNOWN LIMITATION` | No sweep exists; see [data retention](DATA_RETENTION.md) R4 and [operator alerts](OPERATOR_ALERTS.md) §3 for the age query |
+| The dispatch metrics endpoint does not know `awaiting_approval` or `cancelled` | `KNOWN LIMITATION` | Both land in `unrecognized_state_rows`; see [operator observability](OPERATOR_OBSERVABILITY.md) |
+| Opt-out reaches every send path once an address is on the list, but two gaps remain (a non-keyword opt-out with the LLM down is not suppressed; the managed send gate ignores contact state) | `KNOWN LIMITATION` (pinned by tests) | [opt-out trace](OPTOUT_SUPPRESSION_TRACE.md) G1, G2 |
+| Alert checker `scripts/c95_alert_check.py` | tested on fixtures and on the real endpoint output over SQLite; **never run against a hosted Mailer** | [operator alerts](OPERATOR_ALERTS.md) §6 is the validation step |
+
 ## 4. Hosted observations, in detail
 
 - The Render Mailer API returned HTTP 200 from `/health`, and HTTP 404 from `/metrics`. No metrics endpoint exists at that path; telemetry is under `/system/metrics/*`. `/health` does not probe the database. The API does run `init_db()` before serving and a failure there stops startup, so a responding API is consistent with a successful database connection and schema check at startup. This is observed database use, not evidence of delivery.
@@ -64,9 +77,9 @@ The classes are never merged. In particular, a passing test is not a hosted obse
 ## 5. Known limitations (`KNOWN LIMITATION`)
 
 - **Deployment-wide sender persona.** All LeadBoost-integration mail uses one `From` identity set by `LEADBOOST_INTEGRATION_SENDER_*`, regardless of organization. Acceptable for a controlled staging deployment, not for distinct customers needing their own sending identity.
-- **Bounce handling coverage is deferred.**
+- **Bounce handling coverage is deferred.** Today a synchronous SMTP refusal is a `FAILED` dispatch and an asynchronous delivery-failure report is treated like any other inbound mail; neither suppresses the address. Options and a recommendation: [bounce memo](BOUNCE_HANDLING_MEMO.md).
 - **No Prometheus-style `/metrics`;** the worker has no HTTP health endpoint, so worker failure is detected from service status and logs.
-- **Unmatched inbound mail is not retained.** Mailbox mail that cannot be matched to a contact in the polled organization is neither stored nor guessed at, and is marked seen.
+- **Unmatched inbound mail is retained, never pruned, and has no API.** Mailbox mail that cannot be matched to exactly one contact in the polled organization is not attached to any contact and is not guessed at; since migration 011 it is kept in `unmatched_inbound_messages` for operator review by SQL and stays until an operator deletes it (it holds third-party addresses and bodies; see [data retention](DATA_RETENTION.md)). Mail from the webhook and legacy global-IMAP paths still leaves no durable trace. *(Corrected: this bullet previously said the mail was not retained.)*
 - **`UNKNOWN` needs a human.** Ambiguous sends are never retried; reconciliation is by `Message-ID` against the Sent folder or provider log.
 - **Single Fernet key, no overlap rotation.** Changing `MAILBOX_ENCRYPTION_KEY` means re-supplying every mailbox password.
 - **No request signing.** Replay protection is idempotency, not authenticated timestamps.
@@ -87,7 +100,7 @@ The classes are never merged. In particular, a passing test is not a hosted obse
 
 ## 7. Deferred
 
-IMAP cursor, an orphan inbound table, webhook `To:` correlation, native auto-reply transaction redesign, automated migrations, hosted verification of the worker liveness signal (the signal itself is implemented in PR 4, `IMPLEMENTED, NOT HOST-VERIFIED`; see [operator observability](OPERATOR_OBSERVABILITY.md)), per-organization sender identity, rate limits, key rotation tooling, and an `UNKNOWN` remedy policy.
+IMAP cursor, webhook `To:` correlation, native auto-reply transaction redesign, automated migrations, hosted verification of the worker liveness signal (the signal itself is implemented in PR 4, `IMPLEMENTED, NOT HOST-VERIFIED`; see [operator observability](OPERATOR_OBSERVABILITY.md)), per-organization sender identity, rate limits, key rotation tooling, and an `UNKNOWN` remedy policy.
 
 ## 8. Contradictions found in this documentation pass
 

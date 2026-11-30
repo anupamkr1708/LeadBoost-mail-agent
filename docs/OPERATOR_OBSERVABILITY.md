@@ -45,6 +45,11 @@ All figures come from SQL aggregation over `external_dispatches` (no row is load
 
 * `states` — counts for `queued`, `generating`, `sending`, `sent`, `failed`, `unknown`, plus
   `unrecognized_state_rows` (a state outside this vocabulary is flagged, never silently dropped).
+  **Since C9.5 this counter is not an anomaly signal:** the `awaiting_approval` (held managed-reply drafts) and `cancelled`
+  dispatch states exist but are outside this six-state vocabulary, so every held and every cancelled draft is counted
+  here, together and permanently (cancelled rows never leave). The endpoint cannot report how many drafts are held or how
+  old the oldest is; use the read-only SQL in [OPERATOR_ALERTS.md](OPERATOR_ALERTS.md) §3. Teaching the endpoint these
+  two states is a production change that has not been made.
 * `queue` — `depth`; `awaiting_generation` (`queued` and `message_id IS NULL`) vs `ready_to_send`
   (`queued` with a message); `oldest_queued_age_seconds` and the same per sub-queue. Age is measured from
   **acceptance** (`created_at`), not from the last re-queue: it can over-state waiting, never hide it.

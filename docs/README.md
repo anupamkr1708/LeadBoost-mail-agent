@@ -30,6 +30,8 @@ Start with the [project README](../README.md) for the 20-second overview. This i
 | [DEPLOYMENT.md](DEPLOYMENT.md) | Understand reference versus observed topology, CI and mirroring, release sequence, rollback principles and the full configuration table. |
 | [OPERATOR_OBSERVABILITY.md](OPERATOR_OBSERVABILITY.md) | Read the three operator-only metrics endpoints (dispatch, worker heartbeat, inbound) correctly: what each number means and does not mean, thresholds, retention, privacy and the query/index review. |
 | [C13_DEPLOYMENT_RUNBOOK.md](C13_DEPLOYMENT_RUNBOOK.md) | Follow the detailed first-deployment and steady-state procedures, including pause/resume, `UNKNOWN` handling and which steps have actually been performed. |
+| [OPERATOR_ALERTS.md](OPERATOR_ALERTS.md) | Run the read-only alert checker, see the thresholds and why, and the SQL for what the metrics endpoints cannot show (held drafts, failure reasons). |
+| [SENDING_DOMAIN_CHECKLIST.md](SENDING_DOMAIN_CHECKLIST.md) | Set up and verify SPF, DKIM and DMARC for the sending mailbox's domain and ramp volume safely. |
 
 ## Test and validate
 
@@ -50,5 +52,8 @@ Start with the [project README](../README.md) for the 20-second overview. This i
 |---|---|
 | [SECURITY_AND_SECRETS.md](SECURITY_AND_SECRETS.md) | See the trust model, tenant boundaries, secret separation, Fernet key lifecycle and logging precautions. |
 | [FINAL_PRODUCTION_READINESS.md](FINAL_PRODUCTION_READINESS.md) | See what is verified and how, known limitations, remaining acceptance evidence and the historical hardening record. |
+| [OPTOUT_SUPPRESSION_TRACE.md](OPTOUT_SUPPRESSION_TRACE.md) | See every path that can send, the suppression gate on each, and the known opt-out gaps. |
+| [BOUNCE_HANDLING_MEMO.md](BOUNCE_HANDLING_MEMO.md) | See what happens to bounces today and the options and recommendation (a decision for the owner). |
+| [DATA_RETENTION.md](DATA_RETENTION.md) | See which personal data is stored, what can be deleted or exported today (nothing), and the retention proposals. |
 
 For failures, start with the failure-mode table in [SYSTEM_DESIGN.md](architecture/SYSTEM_DESIGN.md#10-failure-modes-and-operational-recovery) and the `UNKNOWN` procedure in the runbook.
