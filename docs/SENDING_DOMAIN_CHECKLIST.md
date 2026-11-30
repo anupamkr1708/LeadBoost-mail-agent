@@ -65,8 +65,14 @@ recommended. Microsoft and Yahoo publish their own rules — **not checked here*
 ## 5. Warm-up and volume ramp (conventional practice, not measured on this system)
 
 There is **no per-mailbox daily or hourly cap in the Mailer's integration path** (searched the code: none). The only throttle
-is the worker's `EXTERNAL_DISPATCH_MAX_PER_CYCLE=5` per 15-second poll, i.e. a ceiling of about 20 a minute per worker, which is
-far too fast for a new domain. **The ramp must therefore be enforced by what you approve and queue, not by the system.**
+there is the worker's `EXTERNAL_DISPATCH_MAX_PER_CYCLE=5` per 15-second poll, i.e. a ceiling of about 20 a minute per worker,
+which is far too fast for a new domain.
+
+LeadBoost has per-organisation limits (`organization_outreach_policies`: `daily_send_limit`, `hourly_send_limit`, a UTC sending
+window, `is_paused`; `application/services/outreach_service.py` `_evaluate_automatic_policy`), but they decide only whether an
+**automatic-mode** action may be auto-approved. They are `NULL` (no limit) by default, automatic sending is off by default, and
+**manual approvals are not rate-limited at all**. So for the first weeks **the ramp is enforced by how many drafts you approve**,
+not by the system; set the LeadBoost limits only if you later enable automatic mode.
 
 | Stage | Volume (suggested) | Gate to move on |
 |---|---|---|
@@ -85,7 +91,7 @@ or a spam complaint. An existing, long-used mailbox ramps faster than a brand-ne
 | `LIVE_SENDING_ENABLED` | worker (`docs/DEPLOYMENT.md` table) | `true` on the **worker only**, only for the controlled acceptance, then real volume once §3 passes. **`false` is not a pause**: a claimed dispatch is failed (`live_sending_disabled`) and queued work is lost — see the runbook |
 | `AUTO_REPLY_ENABLED` | worker, native campaigns only | leave `false`: integration contacts never get auto-replies |
 | Mailbox gates | `external_dispatch_worker.py` `_load_active_mailbox` | a dispatch is refused unless it names a mailbox that exists in the organisation and is `ACTIVE`; set a mailbox non-active to stop one identity |
-| Human approval (C9.5) | managed replies | every managed reply is read and approved before sending: the natural volume brake in the first weeks |
+| Human approval (C9.5) | managed replies | every managed reply is read and approved before sending: the natural volume brake in the first weeks (LeadBoost's send limits do not apply to manual approvals) |
 | Suppression | `suppression_list` | confirm [OPTOUT_SUPPRESSION_TRACE.md](OPTOUT_SUPPRESSION_TRACE.md) gaps G1/G2 are understood before opening volume |
 
 ## 7. Open items for you
