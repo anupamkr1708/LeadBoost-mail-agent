@@ -1,0 +1,24 @@
+# EXAMPLE ONLY -- not active. GitHub runs only files under .github/workflows/, and this file is deliberately not there.
+# Copying it there needs a token with "Workflows" permission and a decision by the owner (docs/OPERATOR_ALERTS.md, section 4).
+# Needs two repository secrets: C95_OPERATOR_KEY (the Mailer's SYSTEM_OPERATOR_API_KEY) and MAILER_API_URL (https://...).
+# A non-zero exit (WARN=1, PAGE=2, checker problem=3) fails the run, and GitHub e-mails the failure to the repository owner.
+name: c95-alert-check
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run the read-only alert checker
+        env:
+          C95_OPERATOR_KEY: ${{ secrets.C95_OPERATOR_KEY }}
+        run: python scripts/c95_alert_check.py --base-url "${{ secrets.MAILER_API_URL }}"
