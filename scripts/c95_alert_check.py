@@ -26,6 +26,7 @@ It refuses any URL that is not https:// (or exactly http://127.0.0.1, for tests)
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import sys
@@ -84,20 +85,31 @@ def validate_webhook_url(url: str) -> str:
 # --------------------------------------------------------------------------- HTTP
 
 
+class _NoOperatorRedirects(urllib.request.HTTPRedirectHandler):
+    """Keep authenticated metrics requests on the exact configured endpoint."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def _get_json(url: str, key: str, timeout: float, retries: int, backoff: float) -> dict:
     """GET + JSON. 401/403/404/503 -> Refused (our configuration or the deployment's version). Network errors,
     timeouts, other 5xx and invalid JSON are retried, then -> Blind."""
     last = "unknown error"
+    opener = urllib.request.build_opener(_NoOperatorRedirects)
     for attempt in range(retries + 1):
         req = urllib.request.Request(url, headers={HEADER: key, "Accept": "application/json"}, method="GET")
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 -- scheme validated above
+            with opener.open(req, timeout=timeout) as resp:
                 payload = json.loads(resp.read().decode("utf-8"))
             if not isinstance(payload, dict):
                 raise ValueError("not a JSON object")
             return payload
         except urllib.error.HTTPError as exc:
+            exc.close()
             path = urllib.parse.urlsplit(url).path
+            if 300 <= exc.code < 400:
+                raise Refused(f"{path}: HTTP {exc.code}: redirects are disabled for operator requests") from None
             if exc.code in (401, 403):
                 raise Refused(f"{path}: HTTP {exc.code}: the operator key was not accepted") from None
             if exc.code == 404:
@@ -105,7 +117,7 @@ def _get_json(url: str, key: str, timeout: float, retries: int, backoff: float) 
             if exc.code == 503:
                 raise Refused(f"{path}: HTTP 503: operator authentication is not configured on the deployment") from None
             last = f"HTTP {exc.code}"
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        except (urllib.error.URLError, TimeoutError, OSError, http.client.IncompleteRead) as exc:
             last = type(exc).__name__
         except ValueError as exc:  # invalid JSON / not an object
             last = f"invalid response ({type(exc).__name__})"
