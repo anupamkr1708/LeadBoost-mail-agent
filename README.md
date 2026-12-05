@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/anupamkr1708/LeadBoost-mail-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/anupamkr1708/LeadBoost-mail-agent/actions/workflows/ci.yml)
 
-Mailer Agent is a multi-tenant Python email-delivery service. It accepts authorized outreach requests over an HTTPS API, stores each one as a durable dispatch row in PostgreSQL, and delivers it from a separate worker through the tenant's own SMTP mailbox. Replies are read back over IMAP (or an optional webhook), and delivery state is reported through a read-only API.
+Mailer Agent is a multi-tenant Python outbound-email service. It accepts authorized outreach requests over an HTTPS API, stores each one as a durable dispatch row in PostgreSQL, and sends it from a separate worker through the tenant's own SMTP mailbox (`sent` means the SMTP server accepted the message, not that it reached an inbox). Replies are read back over IMAP (or an optional webhook), and send state is reported through a read-only API.
 
 It exists so that a crashed worker, a replayed request or an ambiguous SMTP connection is handled by explicit rules (organization-scoped idempotency, leased and fenced claims, a pre-SMTP `Message-ID`, and an `UNKNOWN` state that is never retried automatically) instead of by silent retry. These rules reduce the chance of duplicate or lost mail; they do not provide exactly-once delivery. See [delivery guarantees and their limits](docs/architecture/SYSTEM_DESIGN.md#delivery-guarantees-and-their-limits).
 
@@ -137,10 +137,10 @@ Mailer is called server-to-server. Mailer keys, database URLs, mailbox passwords
 - **Separation.** On the LeadBoost integration path the API never calls an LLM or SMTP; it only commits the dispatch. The worker serves no HTTP.
 - **Migrations.** A separate, operator-run release step; never part of startup or every deploy.
 
-Known limitations (`KNOWN LIMITATION`):
+Known limitations (`KNOWN LIMITATION`; the code-traced list is in [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md)):
 
 - One deployment-wide sender persona (`LEADBOOST_INTEGRATION_SENDER_EMAIL`) for every organization's integration mail; the SMTP identity itself is per mailbox.
-- Bounce handling coverage is deferred.
+- No bounce handling exists: bounces and inbox delivery are not observable, and nothing writes a `bounced` suppression. See [docs/BOUNCE_HANDLING_MEMO.md](docs/BOUNCE_HANDLING_MEMO.md).
 - There is no Prometheus-style `/metrics` route (the deployed API answers 404 there). Telemetry is under `/system/metrics/*`.
 - The worker has no HTTP health endpoint; observe it through its logs.
 - At API and worker start `prepare_schema()` runs. In the default `SCHEMA_INIT_MODE=create` it calls `init_db()` (create missing tables only, never alters), now serialized across processes by a PostgreSQL advisory lock; two processes starting together against an empty database raced once on hosted infrastructure and the race is reproduced and fixed locally (see `docs/DEPLOYMENT.md`). A deployed service should run `SCHEMA_INIT_MODE=verify`: no DDL, it only checks that the tables and columns exist, and `scripts/migrate_release.sh` is the only thing that changes the schema.
