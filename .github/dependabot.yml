@@ -1,0 +1,38 @@
+# Dependabot version updates -- deliberately small: weekly, grouped, at most 2 open PRs per ecosystem.
+# Every update arrives as a normal pull request and must pass the existing four CI jobs before anyone merges it.
+# Nothing here merges, tags or deploys anything.
+#
+#   pip             /   requirements.txt (runtime and test dependencies share one file)
+#   github-actions  /   .github/workflows/*.yml
+# There is no Dockerfile and no npm manifest in this repository, so those ecosystems are not listed.
+# `cryptography` is bounded >=42,<47 on purpose (Fernet for mailbox credentials); the SaaS service needs <42, so the
+# two repositories must keep separate virtual environments.
+version: 2
+updates:
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Asia/Kolkata"
+    open-pull-requests-limit: 2
+    groups:
+      python-minor-and-patch:
+        update-types: ["minor", "patch"]
+    commit-message:
+      prefix: "deps"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Asia/Kolkata"
+    open-pull-requests-limit: 1
+    groups:
+      github-actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: "deps(ci)"
