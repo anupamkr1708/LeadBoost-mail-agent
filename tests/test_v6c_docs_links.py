@@ -7,7 +7,7 @@ from urllib.parse import unquote
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-DOCS = ["README.md", "CHANGELOG.md", "docs/KNOWN_LIMITATIONS.md", "docs/RELEASE_HYGIENE.md"]
+DOCS = ["README.md", "CHANGELOG.md", "docs/KNOWN_LIMITATIONS.md", "docs/RELEASE_HYGIENE.md", "docs/OPS_MEASUREMENTS.md"]
 LINK = re.compile(r"(?<!\!)\[[^\]]*\]\(([^)\s]+)\)")
 
 
