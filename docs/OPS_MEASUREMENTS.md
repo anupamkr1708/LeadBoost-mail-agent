@@ -21,6 +21,14 @@ environment cannot be hit by accident. Options: `--since/--until` (ISO instants;
 `--max-rows` (cap per latency query, default 200000; truncation is reported), `--out-dir` (writes `ops_report.json` and
 `ops_report.md`, which ends with a hand-filled notes section).
 
+Use one PostgreSQL host, in the authority or the host query parameter. Hostless URLs use PGHOST when set,
+otherwise 127.0.0.1. To use a Unix socket, specify its directory explicitly. Service and hostaddr overrides
+and multi-host lists are unsupported. The runner supplies the validated host to the driver.
+
+Inbound storage throughput counts inbound Message rows created in the window, including later correlations.
+The unmatched share counts each arrival at its first recording: a retained unmatched identity belongs to
+the window of retention; its subsequent Message with the same mailbox and Message-ID adds no second arrival.
+
 **Read-only protection.** PostgreSQL: `default_transaction_read_only=on`, a 30 s `statement_timeout`, and `SET TRANSACTION
 READ ONLY` on every connection. SQLite: the file is opened `mode=ro` with `PRAGMA query_only=ON`. A test attempts a
 DELETE and a CREATE on each dialect and checks the file hash is unchanged. For a stronger guarantee on a real server use

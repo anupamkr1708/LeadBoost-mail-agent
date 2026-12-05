@@ -118,11 +118,20 @@ def open_readonly_engine(url: str, allow_remote: bool = False, statement_timeout
         return eng, {"dialect": "sqlite", "target": "local file", "read_only": "mode=ro + PRAGMA query_only"}
     if backend != "postgresql":
         raise ValueError(f"unsupported database backend {backend!r} (sqlite and postgresql only)")
-    local = u.host in LOCAL_HOSTS or (u.host or "").startswith("/")
+    # libpq can route through a host address or a service file independently of the URL host.
+    if {"hostaddr", "service", "dbname"} & u.query.keys() or os.getenv("PGHOSTADDR") or os.getenv("PGSERVICE"):
+        raise ValueError("use a single PostgreSQL host; hostaddr, service and dbname overrides are unsupported")
+    query_host = u.query.get("host")
+    if query_host is not None and u.host:
+        raise ValueError("specify the PostgreSQL host only once")
+    host = u.host or query_host or os.getenv("PGHOST") or "127.0.0.1"
+    if not isinstance(host, str) or "," in host:
+        raise ValueError("specify a single PostgreSQL host")
+    local = host in LOCAL_HOSTS or host.startswith("/")
     if not local and not allow_remote:
         raise ValueError("refusing a non-loopback PostgreSQL host without --allow-remote")
-    u = u.set(drivername="postgresql+psycopg2")
-    eng = create_engine(u, connect_args={"options": f"-c default_transaction_read_only=on -c statement_timeout={statement_timeout_ms}"})
+    u = u.difference_update_query(["host"]).set(drivername="postgresql+psycopg2")
+    eng = create_engine(u, connect_args={"host": host, "options": f"-c default_transaction_read_only=on -c statement_timeout={statement_timeout_ms}"})
     return eng, {"dialect": "postgresql", "target": "local" if local else "REMOTE (--allow-remote)",
                  "read_only": "default_transaction_read_only=on + SET TRANSACTION READ ONLY + statement_timeout"}
 
@@ -222,9 +231,11 @@ dispatches = table(
     "external_dispatches", sa_column("state", String), sa_column("created_at", DateTime(timezone=True)),
     sa_column("updated_at", DateTime(timezone=True)), sa_column("claimed_at", DateTime(timezone=True)),
     sa_column("approved_at", DateTime(timezone=True)), sa_column("content_approval_required", Boolean))
-messages = table("messages", sa_column("direction", String), sa_column("created_at", DateTime(timezone=True)))
+messages = table("messages", sa_column("direction", String), sa_column("created_at", DateTime(timezone=True)),
+                 sa_column("mailbox_id", Integer), sa_column("message_id_header", String))
 unmatched = table("unmatched_inbound_messages", sa_column("created_at", DateTime(timezone=True)),
-                  sa_column("resolved_at", DateTime(timezone=True)))
+                  sa_column("resolved_at", DateTime(timezone=True)), sa_column("mailbox_id", Integer),
+                  sa_column("message_id_header", String))
 runtime = table("worker_runtime_status", sa_column("role", String), sa_column("heartbeat_at", DateTime(timezone=True)),
                 sa_column("stopped_at", DateTime(timezone=True)))
 cycles = table("worker_cycle_status", sa_column("kind", String), sa_column("last_cycle_at", DateTime(timezone=True)),
@@ -321,17 +332,22 @@ def collect(conn: Connection, now: datetime, since: datetime, until: datetime, a
         "note": "same updated_at proxy caveat; excludes the human wait before approval"},
         **sent_durations(dispatches.c.approved_at, dispatches.c.approved_at.is_not(None))))
 
-    inbound = conn.execute(select(func.count()).where(and_(messages.c.direction == "inbound",
-                           messages.c.created_at >= since, messages.c.created_at < until))).scalar_one()
-    um_new = conn.execute(select(func.count()).where(and_(unmatched.c.created_at >= since,
-                                                          unmatched.c.created_at < until))).scalar_one()
+    stored = select(func.count()).where(messages.c.direction == "inbound",
+                                        messages.c.created_at >= since, messages.c.created_at < until)
+    # A retained identity owns the arrival at its original retention time, even across window boundaries.
+    retained_identity = select(1).where(unmatched.c.mailbox_id == messages.c.mailbox_id,
+                                        unmatched.c.message_id_header == messages.c.message_id_header).exists()
+    initially_unmatched = select(func.count()).where(unmatched.c.created_at >= since, unmatched.c.created_at < until)
+    inbound, direct, um_new = conn.execute(select(
+        stored.scalar_subquery(), stored.where(~retained_identity).scalar_subquery(), initially_unmatched.scalar_subquery()
+    )).one()
     hours = (until - since).total_seconds() / 3600
     out.append(metric("inbound_volume", "rate", {
         "population": "messages with direction='inbound' stored in the window; unmatched_inbound_messages created in it",
         **window, "timestamp_origin": "created_at = when the poll stored it, not the sender's Date header",
-        "unit": "count and count per hour", "denominator": "window length in hours"},
+        "unit": "count and count per hour", "denominator": "hours for throughput; first-recorded arrivals for unmatched share"},
         stored_inbound_n=inbound, stored_inbound_per_hour=round(inbound / hours, 4),
-        unmatched_inbound_n=um_new, unmatched_share_of_arrivals=share(um_new, inbound + um_new, "inbound arrivals")))
+        unmatched_inbound_n=um_new, unmatched_share_of_arrivals=share(um_new, direct + um_new, "inbound arrivals")))
 
     out += [
         unsupported("queue_wait_time", "claimed_at is cleared when the worker writes a terminal state, so created->claimed "

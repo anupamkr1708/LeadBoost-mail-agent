@@ -149,3 +149,46 @@ def test_cli_writes_reports_without_customer_text(tmp_path, monkeypatch, capsys)
     assert "Notes to fill in by hand" in md
     monkeypatch.delenv("OPS_DB_URL")
     assert ops.main(["--out-dir", str(out)]) == 2
+
+
+def test_postgres_uses_the_validated_target(monkeypatch):
+    for key in ("PGHOSTADDR", "PGSERVICE"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("PGHOST", "db.example.invalid")
+    with pytest.raises(ValueError, match="non-loopback"):
+        ops.open_readonly_engine("postgresql:///metrics")
+    with pytest.raises(ValueError, match="only once"):
+        ops.open_readonly_engine("postgresql://127.0.0.1/metrics?host=db.example.invalid")
+    # Inspect the arguments sent to SQLAlchemy; no connection is opened.
+    monkeypatch.setattr(ops, "create_engine", lambda url, connect_args: connect_args)
+    args, info = ops.open_readonly_engine("postgresql:///metrics", allow_remote=True)
+    assert args["host"] == "db.example.invalid" and "REMOTE" in info["target"]
+    args, info = ops.open_readonly_engine("postgresql:///metrics?host=/var/run/postgresql")
+    assert args["host"] == "/var/run/postgresql" and info["target"] == "local"
+    args, info = ops.open_readonly_engine("postgresql://127.0.0.1/metrics")
+    assert args["host"] == "127.0.0.1" and info["target"] == "local"
+
+
+@pytest.mark.parametrize("key", ["PGHOSTADDR", "PGSERVICE"])
+def test_postgres_refuses_indirect_routing(monkeypatch, key):
+    monkeypatch.setenv(key, "fixture")
+    with pytest.raises(ValueError, match="unsupported"):
+        ops.open_readonly_engine("postgresql://127.0.0.1/metrics")
+
+
+def test_resolved_arrivals_belong_to_first_seen_window(tmp_path):
+    path = _db(tmp_path, populate=False)
+    eng = create_engine(f"sqlite:///{path}")
+    when = fx.SINCE + ops.timedelta(hours=1)
+    with eng.begin() as conn:
+        for identity, arrival in [("current", when), ("previous", fx.SINCE - ops.timedelta(hours=1))]:
+            fx.put(conn, "unmatched_inbound_messages", mailbox_id=1, message_id_header=identity,
+                   created_at=arrival, resolved_at=when)
+            fx.put(conn, "messages", direction="inbound", mailbox_id=1, message_id_header=identity, created_at=when)
+    metric = _run(path)["inbound_volume"]
+    assert metric["stored_inbound_n"] == 2
+    assert metric["unmatched_share_of_arrivals"] == {"numerator": 1, "denominator": 1, "value": 1.0}
+    with eng.begin() as conn:
+        fx.put(conn, "messages", direction="inbound", mailbox_id=2, message_id_header="current", created_at=when)
+    eng.dispose()
+    assert _run(path)["inbound_volume"]["unmatched_share_of_arrivals"]["denominator"] == 2
