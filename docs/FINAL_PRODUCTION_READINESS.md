@@ -61,7 +61,7 @@ The classes are never merged. In particular, a passing test is not a hosted obse
 | Reply-draft routes accept keys that contain `/` (`{idempotency_key:path}`); the worker's idle loop sleeps in one-second slices so a stop signal is honoured promptly | `CI VERIFIED` (PR #30's four CI jobs passed, as recorded by the owner; not re-read here) | The C9.1 status route `GET /outreach-actions/{idempotency_key}` still does **not** accept `/` (backlog, issue #21); not needed while LeadBoost keys are `reply:` plus 40 hex |
 | Held drafts never expire | `KNOWN LIMITATION` | No sweep exists; see [data retention](DATA_RETENTION.md) R4 and [operator alerts](OPERATOR_ALERTS.md) §3 for the age query |
 | The dispatch metrics endpoint does not know `awaiting_approval` or `cancelled` | `KNOWN LIMITATION` | Both land in `unrecognized_state_rows`; see [operator observability](OPERATOR_OBSERVABILITY.md) |
-| LeadBoost-managed sends refuse a suppressed contact and an unreviewed failed inbound classification. Open: a Mailer with no LLM configured, and some rows from earlier releases | `KNOWN LIMITATION` (pinned by tests) | [opt-out trace](OPTOUT_SUPPRESSION_TRACE.md) sections 3 and 4 |
+| LeadBoost-managed sends refuse a suppressed contact and an unreviewed failed inbound classification. Open: ambiguous rows from earlier releases | `KNOWN LIMITATION` (pinned by tests) | [opt-out trace](OPTOUT_SUPPRESSION_TRACE.md) sections 3 and 4 |
 | Alert checker `scripts/c95_alert_check.py` | tested on fixtures and on the real endpoint output over SQLite; **never run against a hosted Mailer** | [operator alerts](OPERATOR_ALERTS.md) §6 is the validation step |
 
 ## 4. Hosted observations, in detail

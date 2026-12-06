@@ -3,7 +3,7 @@
 
 What this is
 ------------
-An operator harness for the rollout (migrations 010 -> 013 through the real release wrapper, including the
+An operator harness for the rollout (migrations 010 -> 014 through the real release wrapper, including the
 migration-013 legacy-reply gate). It never touches the real Mailer database: there is no Mailer production dump
 and none is needed, every row it creates is invented here.
 
@@ -72,6 +72,7 @@ STEPS_001_009 = [
     "migrations/009_messages_mailbox_scoped_dedupe.py",
 ]
 REWIND = [  # newest first; the repository's own downgrade scripts, run on an EMPTY-of-meaning synthetic DB only
+    "migrations/014_contact_inbound_review.py",
     "migrations/013_external_dispatch_content_approval.py",
     "migrations/012_message_reply_reference.py",
     "migrations/011_unmatched_inbound_messages.py",
@@ -553,7 +554,7 @@ def run_scenario(admin: dict) -> int:
         T.say("  " + tail(out)); return EXIT_EXPECT_FAILED
     ids = seeded["ids"]
     T.say(f"  seeded {len(ids)} dispatches and {seeded['bulk']} bulk messages (all synthetic)")
-    T.say("  NOTE: init_db() builds tables from the CURRENT models, so a fresh database already has the 010-013 objects.")
+    T.say("  NOTE: init_db() builds tables from the CURRENT models, so a fresh database already has the 010-014 objects.")
     T.say("  The rewind below uses the repository's own --downgrade scripts to recreate the state of the hosted database")
     T.say("  (11 steps applied). It is a rehearsal device, NOT part of the real procedure.")
     for step in REWIND:
@@ -562,7 +563,7 @@ def run_scenario(admin: dict) -> int:
             T.say("  " + tail(out)); return EXIT_EXPECT_FAILED
     rc, out, _ = preflight(admin, main_db, "status")
     pres, absn = marker_summary(out)
-    T.expect("--status: all 010-013 markers ABSENT, the rest present", absn == 8 and pres == 13, f"present={pres} absent={absn}")
+    T.expect("--status: all 010-014 markers ABSENT, the rest present", absn == 9 and pres == 13, f"present={pres} absent={absn}")
     counts_before = table_counts(admin, main_db)
     T.say("  table counts before (counts only): " + json.dumps({k: v for k, v in counts_before.items() if v}))
 
@@ -644,19 +645,19 @@ def run_scenario(admin: dict) -> int:
         T.say("  " + tail(out, 10))
 
     # ---- S7 the real release on the main database -----------------------------------------------------------
-    T.step("S7  release wrapper: apply 010 -> 013 (with MIGRATE_LOCK_TIMEOUT_MS=5000)")
+    T.step("S7  release wrapper: apply 010 -> 014 (with MIGRATE_LOCK_TIMEOUT_MS=5000)")
     rc, out, _ = wrapper(admin, main_db, None, ack=False)
     T.expect("apply WITHOUT the backup acknowledgement is refused (exit 2)", rc == 2, f"rc={rc}")
     rc, out, dt = wrapper(admin, main_db, None, ack=True, lock_ms=5000)
-    T.expect("apply exits 0 and reports all 15 steps", rc == 0 and "all 15 steps completed" in out, f"rc={rc} {dt:.1f}s")
-    step_lines = re.findall(r"\[migrate\] \((\d+)/15\) (\S+)", out)
+    T.expect("apply exits 0 and reports all 16 steps", rc == 0 and "all 16 steps completed" in out, f"rc={rc} {dt:.1f}s")
+    step_lines = re.findall(r"\[migrate\] \((\d+)/16\) (\S+)", out)
     T.say(f"  steps run: {len(step_lines)}; whole wrapper took {dt:.1f}s on {seeded['bulk']} synthetic messages "
           "(a laptop/sandbox number: it says nothing about the real table)")
     if rc != 0:
         T.say("  " + tail(out, 12)); return EXIT_EXPECT_FAILED
     rc, out, _ = wrapper(admin, main_db, "--status")
     pres, absn = marker_summary(out)
-    T.expect("--status after the release: every marker present", absn == 0 and pres == 21, f"present={pres} absent={absn}")
+    T.expect("--status after the release: every marker present", absn == 0 and pres == 22, f"present={pres} absent={absn}")
     rc, out, _ = preflight(admin, main_db, "verify")
     T.expect("verify (the SCHEMA_INIT_MODE=verify dry run) exits 0", rc == 0, f"rc={rc}")
     rc, out, _ = wrapper(admin, main_db, None, ack=True, lock_ms=5000)
@@ -737,7 +738,7 @@ def run_scenario(admin: dict) -> int:
     T.expect("restored row counts equal the source", cnt_r == cnt_m, "" if cnt_r == cnt_m else str({k: (cnt_m.get(k), cnt_r.get(k)) for k in set(cnt_m) | set(cnt_r) if cnt_m.get(k) != cnt_r.get(k)}))
     rc, out, _ = wrapper(admin, rest_db, "--status")
     pres, absn = marker_summary(out)
-    T.expect("restored database: every migration marker present", absn == 0 and pres == 21, f"present={pres} absent={absn}")
+    T.expect("restored database: every migration marker present", absn == 0 and pres == 22, f"present={pres} absent={absn}")
     rc, out, _ = preflight(admin, rest_db, "gate")
     T.expect("restored database: the gate passes (exit 0)", rc == 0, f"rc={rc}")
     rc, out, dt = run_child(admin, rest_db, ["child-api-probe", "startup"], {"SCHEMA_INIT_MODE": "verify"})

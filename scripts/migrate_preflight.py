@@ -402,6 +402,7 @@ def _markers(conn):
          col("external_dispatches", "content_approval_required")),
         ("013  external_dispatches.approved_content_sha256 / approved_at (approval evidence)",
          col("external_dispatches", "approved_content_sha256") and col("external_dispatches", "approved_at")),
+        ("014  contacts.inbound_review_pending", col("contacts", "inbound_review_pending")),
     ]
 
 

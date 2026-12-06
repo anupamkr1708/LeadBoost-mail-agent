@@ -200,11 +200,13 @@ def test_full_canonical_sequence_on_empty_database_then_idempotent_rerun(disposa
 
     first = disposable_db.run()
     assert first.returncode == 0, _out(first)
-    assert "(11/15) migrations/009_messages_mailbox_scoped_dedupe.py" in _out(first)
-    assert "(12/15) migrations/010_worker_runtime_status.py" in _out(first)
-    assert "(13/15) migrations/011_unmatched_inbound_messages.py" in _out(first)
-    assert "(14/15) migrations/012_message_reply_reference.py" in _out(first)
-    assert "(15/15) migrations/013_external_dispatch_content_approval.py" in _out(first)
+    assert "(11/16) migrations/009_messages_mailbox_scoped_dedupe.py" in _out(first)
+    assert "(12/16) migrations/010_worker_runtime_status.py" in _out(first)
+    assert "(13/16) migrations/011_unmatched_inbound_messages.py" in _out(first)
+    assert "(14/16) migrations/012_message_reply_reference.py" in _out(first)
+    assert "(15/16) migrations/013_external_dispatch_content_approval.py" in _out(first)
+    assert "(16/16) migrations/014_contact_inbound_review.py" in _out(first)
+    assert "014  contacts.inbound_review_pending" in _out(first)
     assert "ABSENT" not in _out(first), "every schema marker must be present after the run"
 
     tables = disposable_db.tables()
@@ -262,7 +264,7 @@ def test_migration_012_backfills_existing_rows_after_a_legacy_schema_upgrade(dis
 
     first = disposable_db.run()
     assert first.returncode == 0, _out(first)
-    assert "(14/15) migrations/012_message_reply_reference.py" in _out(first)
+    assert "(14/16) migrations/012_message_reply_reference.py" in _out(first)
     with disposable_db.engine.connect() as conn:
         rows = conn.execute(
             text("SELECT id, reply_reference FROM messages WHERE id IN (:outbound_id, :inbound_id) ORDER BY id"),

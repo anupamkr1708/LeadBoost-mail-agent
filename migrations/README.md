@@ -196,6 +196,10 @@ work-queue indexes.
     (`queued`, `generating`, `awaiting_approval` or `sending` with the flag set), because dropping the flag would turn a held or approved
     draft into an ordinary sendable row. Rolling the *code* back does not require the downgrade.
 
+16. `014_contact_inbound_review.py` adds nullable `contacts.inbound_review_pending`. Apply before
+    starting the new API or workers. NULL keeps legacy inference. Acknowledgements and holds are written
+    by the application. Downgrade refuses to discard either. See the [rollout note](../docs/OPTOUT_SUPPRESSION_TRACE.md#5-rollout-note).
+
 **Wrapper evidence.** The guarded wrapper `scripts/migrate_release.sh` (with `--status` and `--check-only`) is covered in CI against a disposable PostgreSQL by `tests/test_migrate_release.py`. At the time of that observation the canonical sequence had 11 steps; it has also been run against the dedicated Supabase database: all 11 steps completed and the final `--status` reported the expected markers present (operator-reported). Migration 010 (PR4) has NOT been run against that database -- applying it is an operator-controlled release step. A code deployment and a migration are separate release actions: the wrapper is never run by startup or by every deploy.
 
 **Startup race (fixed in code).** `init_db()` (create-missing-tables) runs at API and worker start in the default `SCHEMA_INIT_MODE=create`. Two processes starting together against an empty database produced a duplicate-sequence error once on hosted infrastructure. `init_db()` now takes a transaction-scoped PostgreSQL advisory lock, so concurrent callers queue and later ones find the tables already present; this was reproduced and fixed on disposable PostgreSQL (`tests/test_schema_init.py`), not re-observed on hosted infrastructure. Still run the wrapper before the first start of a new database: it remains the source of truth, because `init_db()` creates tables only and applies none of the canonical constraints/indexes. A deployed service can set `SCHEMA_INIT_MODE=verify` so it runs no DDL at all; `python scripts/migrate_preflight.py verify` is the read-only dry run of that check.
@@ -367,6 +371,7 @@ python migrations/010_worker_runtime_status.py
 python migrations/011_unmatched_inbound_messages.py
 python migrations/012_message_reply_reference.py
 python migrations/013_external_dispatch_content_approval.py
+python migrations/014_contact_inbound_review.py
 ```
 
 To revert 005 only: `python migrations/005_external_dispatch_grounding_context.py --downgrade`.

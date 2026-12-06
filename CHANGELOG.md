@@ -8,9 +8,9 @@ the SaaS repository, issue [#20](https://github.com/anupamkr1708/LeadBoost-saas/
 
 - LeadBoost-managed sends are refused at the worker (no SMTP) for a contact marked `suppressed` with no list entry,
   and while a failed classification of its inbound reply is unreviewed. `Please stop contacting me.` is now a
-  deterministic unsubscribe. Failed classification moves LeadBoost contacts to `needs_review` from every
-  non-suppressed state; `pause` and `mark-won` answer 409 until `resume`. No schema change. Open cases, including a
-  Mailer with no LLM configured: [`docs/OPTOUT_SUPPRESSION_TRACE.md`](docs/OPTOUT_SUPPRESSION_TRACE.md) section 4.
+  deterministic unsubscribe. Migration 014 records managed review holds independently of closed business outcomes.
+  Missing classifier credentials now hold ambiguous managed replies. The final SMTP check returns
+  one contact result and preserves legacy eligibility for rows without a review marker.
 
 ## Unreleased (V6C)
 

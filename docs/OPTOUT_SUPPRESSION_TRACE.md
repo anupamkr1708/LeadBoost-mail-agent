@@ -15,8 +15,8 @@ contact-state cases at the end of [`tests/test_external_dispatch_postgres.py`](.
 |---|---|---|
 | 1. Inbound arrives | `mail/reply_handler_v2.py` `process_mailbox_inbound` (IMAP poll) or `process_inbound_email_v2` (webhook) | Correlated to a contact by threading headers, else by e-mail fallback inside the organisation |
 | 2. Deterministic floor | `semantic/classifier.py` `_check_unsubscribe_keywords` | Case-insensitive substring match over the **whole body** for `unsubscribe`, `remove me`, `stop emailing`, `opt out`, `opt-out`, `take me off`, `do not contact`; plus one narrow sentence rule, `(please) stop contacting me/us`, that must be a sentence of its own (not negated, not a question, not qualified, not a `>` quoted line). **No LLM call.** Runs **before** the auto-submitted check (~278) and before any LLM use (~283) |
-| 3. Otherwise | classifier | LLM classification. A failing provider gives `success=False`. **No LLM configured** gives `success=True`, neutral, "needs human review" (not a failure; see G1b) |
-| 3a. Failure on a LeadBoost contact | `reply_handler_v2.py`, `state_machine.py` `INBOUND_UNCLASSIFIED` | The failure is written on the inbound message and the contact moves to `needs_review` from any state except `suppressed`. Native contacts keep the previous `NEEDS_HUMAN` edges |
+| 3. Otherwise | classifier | LLM classification. A failing provider gives `success=False`. An unavailable classifier records a provider failure on managed contacts after deterministic checks |
+| 3a. Failure on a LeadBoost contact | `reply_handler_v2.py`, `state_machine.py` `INBOUND_UNCLASSIFIED` | The failure is written on the inbound message and a durable hold is set on non-suppressed contacts. Closed-won, closed-lost and sequence-complete contacts retain their status; other non-suppressed contacts move to `needs_review`. Native contacts keep the previous `NEEDS_HUMAN` edges |
 | 4. Act | `reply_handler_v2.py` ~429 | `UNSUBSCRIBE` is handled **first**, before the integration-managed branch (~441), so it applies to LeadBoost contacts too |
 | 5. Record | `_handle_unsubscribe` ~930 | Adds `SuppressionEntry(email=contact.email, organization_id=<campaign org>, reason="unsubscribed")` if not already present; tries the `UNSUBSCRIBED` state transition; clears `next_action_at` |
 
@@ -43,7 +43,7 @@ The worker refuses a queued dispatch, with zero SMTP calls, when any of these ho
 |---|---|---|
 | `suppressed: recipient is on the suppression list; not sent` | list entry (unchanged). Now also created by `Please stop contacting me.` with no working LLM | yes |
 | `suppressed: contact is marked suppressed; not sent` | `contacts.status = suppressed`, with or without a list entry | yes (no transition out) |
-| `inbound_review_pending: a reply that could not be classified awaits review; not sent` | status `needs_review` and a failed inbound classification; or status `new`, `replied`, `engaged`, `evaluating`, `meeting_requested`, `meeting_scheduled` or `negotiating` and the **newest** inbound classification failed | no: until an operator resumes |
+| `inbound_review_pending: a reply that could not be classified awaits review; not sent` | explicit pending marker, or, for a legacy NULL marker, status `needs_review` and a failed inbound classification; or status `new`, `replied`, `engaged`, `evaluating`, `meeting_requested`, `meeting_scheduled` or `negotiating` and the **newest** inbound classification failed | no: until an operator resumes |
 
 **What happens to the draft.** A held (`awaiting_approval`) draft is not touched when the reply arrives. If it is
 then approved, the release succeeds and the worker moves the dispatch `queued -> failed`. `failed` is terminal:
@@ -52,7 +52,7 @@ nothing retries it, and resume does not revive it. LeadBoost has already recorde
 exposed to LeadBoost. An operator reads it from `external_dispatches.error_message` or the worker log
 (`external_dispatch refused by contact state contact_id=…`).
 
-**Operator path.** Read the reply (`GET /contacts/{id}/thread`), then `POST /contacts/{id}/resume` with the
+**Operator path.** Read the reply (`GET /contacts/{id}/thread`), then `POST /contacts/{id}/resume?review_only=true` with the
 tenant's API key. If it was an opt-out, add it with `POST /suppress` **before** resuming, using the address exactly
 as the contact stores it. Resume never removes a list entry and cannot leave `suppressed`. `pause` and `mark-won`
 answer 409 while the review is pending, because either would leave `needs_review` without a review. A later reply,
@@ -71,7 +71,6 @@ reviewing that one too, so read the thread immediately before resuming.
 
 | # | Gap | Evidence | Consequence | Assessment |
 |---|---|---|---|---|
-| **G1b** | **No LLM configured** (as opposed to a failing one): the reply is recorded as classified (`success=True`, neutral). Only the deterministic phrases protect the recipient | `test_known_gap_a_reply_received_with_no_llm_configured_is_not_held` | An approved managed message can still be sent after an opt-out worded outside the floor | **Owner decision.** Holding these would also hold LeadBoost's continuous lifecycle test, which approves replies to inbound mail polled with no LLM, and LeadBoost cannot resume |
 | **R1** | Rows from **earlier releases**: a failed classification on a contact now `paused`, `closed_lost`, `closed_won` or `sequence_complete`, or one followed by a newer classified reply, cannot be told apart from one an operator already resolved. `active` is treated as resolved (it is what resume leaves behind) | `test_known_limit_an_old_failure_in_these_shapes_is_history_not_a_hold` | Not held | **Owner decision.** Needs a stored resolution marker to decide mechanically; see the review query below |
 | **R2** | Native campaigns: `POST /messages/{id}/approve` reads the list only, not the contact's status | code (`api/messages.py`) | A human approving a native draft can send to a contact in `needs_review` | Unchanged: that call is itself the human review |
 | **R3** | Inbound mail that matches no contact, or more than one, is retained as unmatched and holds nothing | `_correlate_mailbox_inbound` | An opt-out there is not applied | Unchanged |
@@ -99,19 +98,17 @@ ORDER BY c.id;
 It also lists contacts the gate already holds. For one that should be held and is not, `POST /suppress` is the
 available action.
 
-**If R1 must be decided mechanically**, the smallest additive design is one nullable column,
-`messages.review_resolved_at`, written by resume for that contact's failed inbound rows; no new index (reads are
-already by `contact_id`, and the tenant is reached through the contact's campaign). Old rows would be NULL, so a
-backfill decision is still required for them, and code that predates the column ignores it. Nothing in this change
-adds or needs it.
-
 ## 5. Rollout note
 
-No schema or migration change. Restart the API and the scheduler together: an old scheduler neither moves
-`engaged`-type contacts to `needs_review` nor applies the new gate, and an old API still lets `pause`/`mark-won`
-lift a hold. On first run, contacts already in `needs_review` after a failed classification become held, so queued
-dispatches to them will fail rather than send. Rolling back removes the gate; contacts moved to `needs_review`
-stay there.
+Migration 014 adds a nullable review flag to contacts. NULL preserves historical eligibility rules;
+true holds managed sends, and false records the operator's acknowledgement. An acknowledgement
+does not replay a refused dispatch. For closed-won, closed-lost and sequence-complete contacts
+it preserves the status. Use the review_only query option when retrying an acknowledgement.
+
+Drain and stop the Mailer API and workers before switching versions. Run the release wrapper,
+verify the schema, then start the matching processes. Older workers cannot enforce an explicit
+terminal-state hold. Keep managed sending paused during any rollback. The migration refuses to
+drop recorded review decisions. It cannot reconstruct outcomes lost before this release.
 
 ## 6. What this does not prove
 

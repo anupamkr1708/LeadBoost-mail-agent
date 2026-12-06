@@ -9,21 +9,13 @@ contact itself, and answers two different questions:
   (``messages.classification_success`` is false) and nobody has reviewed it. NOT an unsubscribe: nothing is
   added to the list, and POST /contacts/{id}/resume ends the hold.
 
-"Pending" is derived from rows that already exist (no schema change):
-
-* status ``needs_review`` and the contact has any failed inbound classification. A later reply does not
-  leave needs_review; only an operator does.
-* status in ``_NOT_REACHABLE_BY_RESUME`` and classification of the NEWEST inbound message failed. Resume moves a
-  contact to ``active``, and each of these states is entered from there only by a newer inbound message, so
-  that failure cannot have been resumed. This covers rows written before failures reached needs_review.
-
-An older failure on a contact in any other situation is history, not a hold. For rows written by earlier
-releases some of those cases cannot be told apart; see docs/OPTOUT_SUPPRESSION_TRACE.md section 4.
+New holds and operator acknowledgements are persisted on the contact. A NULL marker
+uses the previous status/history rules for data written before migration 014.
 """
 
 from __future__ import annotations
 
-from sqlalchemy import and_, select
+from sqlalchemy import case, select
 from sqlalchemy.orm import Session
 
 from mailer_agent.models import Contact, ContactStatus, Message, MessageDirection
@@ -52,27 +44,21 @@ def contact_send_block(db: Session, contact_id: int) -> str | None:
     inbound transaction commits concurrently. ``contact_id`` must already be tenant-checked by the caller;
     nothing here looks at any other contact.
     """
-    rows = db.execute(
-        select(Contact.status, Message.id, Message.classification_success)
-        .select_from(Contact)
-        .outerjoin(
-            Message,
-            and_(Message.contact_id == Contact.id, Message.direction == MessageDirection.INBOUND.value),
-        )
-        .where(Contact.id == contact_id)
-        .order_by(Message.id.desc())
-    ).all()
-    if not rows:
+    inbound = select(Message.classification_success).where(
+        Message.contact_id == Contact.id,
+        Message.direction == MessageDirection.INBOUND.value,
+    ).correlate(Contact)
+    latest = inbound.order_by(Message.id.desc()).limit(1).scalar_subquery()
+    pending = case(
+        (Contact.inbound_review_pending.is_not(None), Contact.inbound_review_pending),
+        (Contact.status == ContactStatus.NEEDS_REVIEW.value,
+         inbound.where(Message.classification_success.is_(False)).exists()),
+        (Contact.status.in_(_NOT_REACHABLE_BY_RESUME), latest.is_(False)),
+        else_=False,
+    )
+    row = db.execute(select(Contact.status, pending).where(Contact.id == contact_id)).one_or_none()
+    if row is None:
         return None
-    status = rows[0][0]
-    if status == ContactStatus.SUPPRESSED.value:
+    if row[0] == ContactStatus.SUPPRESSED.value:
         return CONTACT_SUPPRESSED
-    # Newest first. False means "classification failed"; NULL means the row was never classified.
-    failed = [success is False for _, message_id, success in rows if message_id is not None]
-    if status == ContactStatus.NEEDS_REVIEW.value:
-        pending = any(failed)
-    elif status in _NOT_REACHABLE_BY_RESUME:
-        pending = bool(failed) and failed[0]
-    else:
-        pending = False
-    return INBOUND_REVIEW_PENDING if pending else None
+    return INBOUND_REVIEW_PENDING if row[1] else None

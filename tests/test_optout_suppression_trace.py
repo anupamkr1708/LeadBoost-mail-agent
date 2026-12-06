@@ -29,7 +29,7 @@ from mailer_agent.mail.imap_reader import InboundEmail
 from mailer_agent.mail import external_dispatch_worker as w
 from mailer_agent.models import Campaign, Contact, ContactStatus, ExternalDispatch, Mailbox, Message, SuppressionEntry
 from mailer_agent.models import ExternalDispatchState as S
-from mailer_agent.send_eligibility import CONTACT_SUPPRESSED, INBOUND_REVIEW_PENDING
+from mailer_agent.send_eligibility import CONTACT_SUPPRESSED, INBOUND_REVIEW_PENDING, contact_send_block
 from mailer_agent.semantic import classifier as clf
 from mailer_agent.semantic_models import ClassificationFailureReason as Failure
 from mailer_agent.semantic_models import IntentType
@@ -288,18 +288,22 @@ def test_an_unclassified_reply_holds_an_already_approved_managed_draft(
 
     assert result["action"] == "needs_review_classification_failed"
     assert _suppressions(sm) == []                                  # awaiting review is NOT an unsubscribe
-    assert _contact(sm)[0] == ContactStatus.NEEDS_REVIEW.value
+    preserved = start in (ContactStatus.CLOSED_WON, ContactStatus.CLOSED_LOST, ContactStatus.SEQUENCE_COMPLETE)
+    assert _contact(sm)[0] == (start.value if preserved else ContactStatus.NEEDS_REVIEW.value)
     _assert_refused(_send(factory), sm, smtp, INBOUND_REVIEW_PENDING)
     assert _send(factory) is None and smtp.calls == []              # terminal: no retry loop
+    if preserved:
+        url = f"/contacts/{_contact_id(sm)}/resume?review_only=true"
+        reviewed = client.post(url)
+        assert reviewed.status_code == 200 and reviewed.json()["status"] == start.value
+        assert client.post(url).json()["status"] == start.value
+        assert _send(factory) is None and smtp.calls == []
+        with sm() as session:
+            assert session.get(Contact, _contact_id(sm)).inbound_review_pending is False
 
 
-def test_known_gap_a_reply_received_with_no_llm_configured_is_not_held(
-    sm, client, fake_llm, factory, smtp, monkeypatch
-):
-    """KNOWN GAP (docs section 4, owner decision). With NO LLM configured the classifier does not fail: it reports
-    success=True, 'neutral, needs human review', so no review is recorded and only the deterministic opt-out
-    phrases protect the recipient. Holding these too would also hold LeadBoost's current cross-service lifecycle,
-    which answers replies received this way. When a decision lands, flip the assertions marked FLIP."""
+
+def test_missing_provider_holds_ambiguous_managed_reply(sm, client, fake_llm, factory, smtp, monkeypatch):
     ref = _world(sm)
     _thread_parent(sm)
     _queue_reply(client, fake_llm, factory, ref)
@@ -307,9 +311,9 @@ def test_known_gap_a_reply_received_with_no_llm_configured_is_not_held(
         m.setattr(pv, "is_llm_available", lambda: False)
         result = _deliver(sm, UNCLEAR)
 
-    assert (result["action"], result["classification_success"]) == ("recorded_integration_managed", True)
+    assert (result["action"], result["classification_success"]) == ("needs_review_classification_failed", False)
     assert _suppressions(sm) == []
-    assert (_send(factory).outcome, len(smtp.calls)) == ("sent", 1)                 # FLIP
+    _assert_refused(_send(factory), sm, smtp, INBOUND_REVIEW_PENDING)
 
 
 def test_the_webhook_inbound_path_holds_the_contact_too(sm, client, fake_llm, factory, smtp):
@@ -503,7 +507,8 @@ def test_a_status_change_made_while_a_reply_is_being_classified_does_not_lose_it
     monkeypatch.setattr(rh, "classify_prospect_reply", status_changes_during_classification)
     _llm_down(fake_llm)
     assert _deliver(sm, UNCLEAR)["action"] == "needs_review_classification_failed"
-    assert _contact(sm)[0] == ContactStatus.NEEDS_REVIEW.value
+    expected = meanwhile if meanwhile == ContactStatus.CLOSED_WON else ContactStatus.NEEDS_REVIEW
+    assert _contact(sm)[0] == expected.value
     _assert_refused(_send(factory), sm, smtp, INBOUND_REVIEW_PENDING)
 
 
@@ -574,6 +579,19 @@ def test_known_limit_an_old_failure_in_these_shapes_is_history_not_a_hold(
         _legacy_inbound(sm, success=True, mid="<old-2@lead.example>")
     _queue_reply(client, fake_llm, factory, ref)
     assert _send(factory).outcome == "sent" and len(smtp.calls) == 1
+
+
+def test_latest_unclassified_null_is_distinct_from_failure_in_legacy_history(sm):
+    _world(sm)
+    _set_status(sm, ContactStatus.ENGAGED)
+    cid = _contact_id(sm)
+    _legacy_inbound(sm, success=False, mid="<old-failure@example.org>")
+    _legacy_inbound(sm, success=None, mid="<latest-unknown@example.org>")
+    with sm() as session:
+        assert contact_send_block(session, cid) is None
+    _set_status(sm, ContactStatus.NEEDS_REVIEW)
+    with sm() as session:
+        assert contact_send_block(session, cid) == INBOUND_REVIEW_PENDING
 
 
 def test_native_contacts_keep_their_transitions_on_a_failed_classification(sm, fake_llm):

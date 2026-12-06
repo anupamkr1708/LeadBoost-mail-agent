@@ -155,12 +155,15 @@ STATE_TRANSITIONS: dict[str, dict[StateTransitionEvent, str]] = {
 }
 
 
-# NEEDS_HUMAN has no edge from several states (e.g. engaged), so it cannot be relied on to hold a contact
-# whose reply was never understood. INBOUND_UNCLASSIFIED reaches needs_review from every state except
-# suppressed (permanent) and needs_review (already held). Only integration-managed inbound handling emits
-# it; native contacts keep exactly the transitions above.
+# Keep the business outcome while an independent review hold blocks managed sends.
+PRESERVE_STATUS_ON_REVIEW = frozenset({
+    ContactStatus.CLOSED_WON.value,
+    ContactStatus.CLOSED_LOST.value,
+    ContactStatus.SEQUENCE_COMPLETE.value,
+})
+
 for _status in ContactStatus:
-    if _status not in (ContactStatus.SUPPRESSED, ContactStatus.NEEDS_REVIEW):
+    if _status not in (ContactStatus.SUPPRESSED, ContactStatus.NEEDS_REVIEW) and _status.value not in PRESERVE_STATUS_ON_REVIEW:
         STATE_TRANSITIONS.setdefault(_status.value, {})[StateTransitionEvent.INBOUND_UNCLASSIFIED] = (
             ContactStatus.NEEDS_REVIEW.value
         )

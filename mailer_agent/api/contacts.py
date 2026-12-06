@@ -16,7 +16,9 @@ from mailer_agent.followup.engine import send_followup_if_due
 from mailer_agent.models import Campaign, Contact, contact_is_integration_managed
 from mailer_agent.schemas import ContactOut, ThreadOut
 from mailer_agent.send_eligibility import INBOUND_REVIEW_PENDING, contact_send_block
-from mailer_agent.state_machine import StateTransitionEvent, can_send_followup, transition_contact_state
+from mailer_agent.state_machine import (
+    PRESERVE_STATUS_ON_REVIEW, StateTransitionEvent, can_send_followup, transition_contact_state,
+)
 from mailer_agent.utils.datetime_utils import utcnow
 
 router = APIRouter(
@@ -134,6 +136,7 @@ def resume_contact(
     contact_id: int,
     org_id: str = Depends(get_current_org_id),
     db: Session = Depends(get_db),
+    review_only: bool = False,
 ):
     """Manually resume the sequence for a contact (uses state machine).
 
@@ -143,7 +146,16 @@ def resume_contact(
     """
     contact = _get_contact_or_404(db, contact_id, org_id)
     _lock_for_status_change(db, contact)
-    if _inbound_review_pending(db, contact):
+    pending = _inbound_review_pending(db, contact)
+    if review_only and not pending:
+        # A repeated review acknowledgement must not become a request to reopen a sequence.
+        return contact
+    if pending:
+        contact.inbound_review_pending = False
+        if contact.status in PRESERVE_STATUS_ON_REVIEW:
+            db.commit()
+            db.refresh(contact)
+            return contact
         # A hold derived on a row from an earlier release may sit on a state with no resume edge.
         transition_contact_state(contact, StateTransitionEvent.INBOUND_UNCLASSIFIED, reason="Review on resume")
 
