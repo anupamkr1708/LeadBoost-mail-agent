@@ -21,7 +21,8 @@ Transactions -- explicit, and never open across SMTP
       claim QUEUED -> SENDING (FOR UPDATE SKIP LOCKED on PostgreSQL)
       load Campaign / Contact / Message with tenant-scoped predicates
       validate wiring -> mailbox (M2-A: present, same org, ACTIVE) ->
-        suppression -> grounding -> LIVE_SENDING_ENABLED
+        suppression list -> contact state / inbound review -> grounding ->
+        LIVE_SENDING_ENABLED
       decrypt the mailbox SMTP password for this operation (M2-A);
         an unset/invalid MAILBOX_ENCRYPTION_KEY rolls back and leaves the row
         QUEUED (deployment problem); an undecryptable token is FAILED
@@ -115,6 +116,7 @@ from mailer_agent.models import (
     Message,
     MessageStatus,
 )
+from mailer_agent.send_eligibility import contact_send_block
 from mailer_agent.suppression import is_email_suppressed
 from mailer_agent.worker_status import CycleReport
 
@@ -493,6 +495,10 @@ def _transaction_b(
 
             if is_email_suppressed(db, contact.email):
                 raise _Gate("suppressed: recipient is on the suppression list; not sent")
+            blocked = contact_send_block(db, contact.id)
+            if blocked:
+                logger.info("external_dispatch refused by contact state contact_id=%s %s", contact.id, ctx)
+                raise _Gate(blocked)
 
             grounding = evaluate_exact_message_grounding(
                 message, contact, campaign, dispatch.grounding_context

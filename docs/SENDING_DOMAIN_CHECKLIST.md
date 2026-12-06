@@ -92,7 +92,7 @@ or a spam complaint. An existing, long-used mailbox ramps faster than a brand-ne
 | `AUTO_REPLY_ENABLED` | worker, native campaigns only | leave `false`: integration contacts never get auto-replies |
 | Mailbox gates | `external_dispatch_worker.py` `_load_active_mailbox` | a dispatch is refused unless it names a mailbox that exists in the organisation and is `ACTIVE`; set a mailbox non-active to stop one identity |
 | Human approval (C9.5) | managed replies | every managed reply is read and approved before sending: the natural volume brake in the first weeks (LeadBoost's send limits do not apply to manual approvals) |
-| Suppression | `suppression_list` | confirm [OPTOUT_SUPPRESSION_TRACE.md](OPTOUT_SUPPRESSION_TRACE.md) gaps G1/G2 are understood before opening volume |
+| Suppression | `suppression_list` | confirm [OPTOUT_SUPPRESSION_TRACE.md](OPTOUT_SUPPRESSION_TRACE.md) section 4 (open cases) is understood before opening volume |
 
 ## 7. Open items for you
 

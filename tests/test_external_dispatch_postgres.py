@@ -49,7 +49,8 @@ pytestmark.append(
 )
 
 from mailer_agent.followup import work_claiming as wc  # noqa: E402
-from mailer_agent.models import Base, ExternalDispatch, ExternalDispatchState as S  # noqa: E402
+from mailer_agent.models import Base, Contact, ContactStatus, ExternalDispatch, ExternalDispatchState as S  # noqa: E402
+from mailer_agent.send_eligibility import CONTACT_SUPPRESSED, INBOUND_REVIEW_PENDING  # noqa: E402
 from tests.dispatch_support import age, seed_dispatch  # noqa: E402
 
 
@@ -275,3 +276,118 @@ def test_gate_failure_is_committed_as_failed_on_postgres(factory, live, monkeypa
     with factory() as s:
         d = s.get(ExternalDispatch, did)
         assert d.state == S.FAILED.value and d.claimed_by is None
+
+
+# ------------------------------------------------------------------ contact-state send gate (opt-out / review)
+def _unreadable_reply(monkeypatch):
+    """The real mailbox inbound path, with the classifier failing."""
+    from mailer_agent.mail import reply_handler_v2 as rh
+    from mailer_agent.semantic_models import ClassificationFailureReason, ClassificationResult
+
+    monkeypatch.setattr(rh, "classify_prospect_reply", lambda **kw: ClassificationResult.from_failure(
+        reason=ClassificationFailureReason.PROVIDER_UNAVAILABLE, details="test", source="llm"))
+
+    def process(session, email):
+        from mailer_agent.mail.imap_reader import InboundEmail
+
+        d = session.query(ExternalDispatch).join(Contact, ExternalDispatch.contact_id == Contact.id) \
+            .filter(Contact.email == email).one()
+        mail = InboundEmail(from_email=email, subject="Re: x", body_text="Please do not write here again.",
+                            message_id=f"<in-{email}>", in_reply_to=None, references=[])
+        return rh.process_mailbox_inbound(
+            session, mail, mailbox_id=d.mailbox_id, organization_id=d.organization_id)
+
+    return process
+
+
+def test_a_review_hold_counts_from_the_moment_it_commits_on_postgres(factory, live, monkeypatch):
+    """An inbound transaction still open is invisible to the gate (that send goes out); once it commits, the
+    contact's queued send is refused. No lock is added between the two."""
+    process = _unreadable_reply(monkeypatch)
+    f = FakeSender()
+    monkeypatch.setattr(w, "send_email", f)
+    with factory() as s:
+        seed_dispatch(s, idem="open", email="open@example.com")
+    inbound = factory()
+    try:
+        assert process(inbound, "open@example.com")["action"] == "needs_review_classification_failed"
+        inbound.flush()                                              # written, NOT committed
+        first = w.process_next_external_dispatch(session_factory=factory, worker_id="w-1",
+                                                 runtime=w.DispatchRuntime())
+        assert first.outcome == "sent" and len(f.calls) == 1
+        inbound.commit()
+    finally:
+        inbound.close()
+
+    with factory() as s:
+        seed_dispatch(s, idem="held", email="held@example.com")
+        seed_dispatch(s, idem="free", email="free@example.com")
+    with factory() as s:
+        process(s, "held@example.com")
+        s.commit()
+    got = w.run_external_dispatch_cycle(session_factory=factory, worker_id="w-1", runtime=w.DispatchRuntime())
+    assert sorted((r.outcome, r.smtp_attempted, r.reason) for r in got) == [
+        ("failed", False, INBOUND_REVIEW_PENDING), ("sent", True, None)]
+    assert [c["to_email"] for c in f.calls] == ["open@example.com", "free@example.com"]
+
+
+def test_existing_failure_row_and_suppressed_status_are_read_on_postgres(factory, live, monkeypatch):
+    f = FakeSender()
+    monkeypatch.setattr(w, "send_email", f)
+    with factory() as s:
+        old = seed_dispatch(s, idem="old", email="old@example.com")     # as an earlier release left it
+        s.add(Message(contact_id=old.contact_id, direction="inbound", body="(synthetic)", status="received",
+                      classification_success=False, classification_failure_reason="provider_unavailable"))
+        s.get(Contact, old.contact_id).status = ContactStatus.ENGAGED.value
+        gone = seed_dispatch(s, idem="gone", email="gone@example.com")
+        s.get(Contact, gone.contact_id).status = ContactStatus.SUPPRESSED.value
+        s.commit()
+    got = w.run_external_dispatch_cycle(session_factory=factory, worker_id="w-1", runtime=w.DispatchRuntime())
+    assert sorted(r.reason for r in got) == sorted([INBOUND_REVIEW_PENDING, CONTACT_SUPPRESSED])
+    assert f.calls == [] and all(r.smtp_attempted is False for r in got)
+
+
+@pytest.mark.parametrize("action", ["pause_contact", "resume_contact", "mark_won"])
+def test_a_manual_status_change_waits_for_an_uncommitted_review_hold_on_postgres(factory, monkeypatch, action):
+    """The endpoint must not read the old status and then overwrite the hold the inbound transaction commits."""
+    from fastapi import HTTPException
+
+    from mailer_agent.api import contacts as api
+
+    process = _unreadable_reply(monkeypatch)
+    with factory() as s:
+        cid = seed_dispatch(s, idem="busy", email="busy@example.com").contact_id
+        # resume is only valid from a paused contact here; pause and mark-won from an active one
+        s.get(Contact, cid).status = (ContactStatus.PAUSED if action == "resume_contact"
+                                      else ContactStatus.ACTIVE).value
+        s.commit()
+    seen = {}
+
+    def operator():
+        with factory() as s:
+            try:
+                getattr(api, action)(contact_id=cid, org_id=org, db=s)
+                seen["code"] = 200
+            except HTTPException as exc:
+                seen["code"] = exc.status_code
+
+    with factory() as s:
+        org = s.query(ExternalDispatch).filter_by(contact_id=cid).one().organization_id
+    inbound = factory()
+    try:
+        process(inbound, "busy@example.com")
+        inbound.flush()
+        t = threading.Thread(target=operator, daemon=True)
+        t.start()
+        t.join(timeout=1.0)
+        assert t.is_alive() and "code" not in seen                  # waiting on the contact row
+        inbound.commit()
+        t.join(timeout=30)
+    finally:
+        inbound.close()
+    with factory() as s:
+        status = s.get(Contact, cid).status
+    if action == "resume_contact":      # serialized AFTER the failure: resume is the review of what is committed
+        assert (seen["code"], status) == (200, ContactStatus.ACTIVE.value)
+    else:
+        assert (seen["code"], status) == (409, ContactStatus.NEEDS_REVIEW.value)
