@@ -226,6 +226,8 @@ class Contact(Base):
     context_notes = Column(Text, nullable=True)
 
     status = Column(String, default=ContactStatus.NEW.value)
+    # NULL retains legacy inference until the first explicit hold or review.
+    inbound_review_pending = Column(Boolean, nullable=True)
     follow_up_index = Column(Integer, default=0)  # how many follow-ups sent so far
     next_action_at = Column(DateTime, nullable=True)  # when the scheduler should act next
     

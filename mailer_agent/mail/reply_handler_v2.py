@@ -44,6 +44,7 @@ from mailer_agent.models import (
 from mailer_agent.semantic.classifier import classify_prospect_reply
 from mailer_agent.semantic_models import IntentType, attach_fact_provenance, serialize_semantic_intent
 from mailer_agent.state_machine import (
+    PRESERVE_STATUS_ON_REVIEW,
     StateTransitionEvent,
     infer_event_from_semantic_intent,
     transition_contact_state,
@@ -298,6 +299,8 @@ def _advance_integration_contact(
     Integration-only: the native branch is untouched. next_action_at is the caller's
     business (pinned to None) -- nothing here schedules anything.
     """
+    if contact.inbound_review_pending and contact.status in PRESERVE_STATUS_ON_REVIEW:
+        return
     if contact.status == ContactStatus.NEW.value:
         sent_outbound = (
             db.query(Message.id)
@@ -349,7 +352,7 @@ def _classify_and_apply_inbound(
     # meanwhile. Re-read it under a row lock before any transition: a transition computed from the stale value
     # can be a no-op (losing a review hold) or overwrite one. Other pending changes on the contact are kept.
     if contact_is_integration_managed(contact):
-        db.refresh(contact, attribute_names=["status"], with_for_update={"key_share": True})
+        db.refresh(contact, attribute_names=["status", "inbound_review_pending"], with_for_update={"key_share": True})
 
     # Store classification result in message
     inbound_msg.classification_success = classification_result.success
@@ -408,8 +411,8 @@ def _classify_and_apply_inbound(
             f"{classification_result.failure_reason} - routing to human review"
         )
         
-        # Integration-managed contacts must reach needs_review from ANY non-suppressed state: that is what
-        # holds their managed sends (send_eligibility.py). Native contacts keep the NEEDS_HUMAN edges.
+        if contact_is_integration_managed(contact) and contact.status != ContactStatus.SUPPRESSED.value:
+            contact.inbound_review_pending = True
         transition_contact_state(
             contact,
             StateTransitionEvent.INBOUND_UNCLASSIFIED

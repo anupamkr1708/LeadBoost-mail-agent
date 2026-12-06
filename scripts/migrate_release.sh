@@ -73,6 +73,7 @@ STEPS=(
   "migrations/011_unmatched_inbound_messages.py"
   "migrations/012_message_reply_reference.py"
   "migrations/013_external_dispatch_content_approval.py"
+  "migrations/014_contact_inbound_review.py"
 )
 
 if [ "$MODE" = status ]; then

@@ -38,7 +38,7 @@ from mailer_agent.config import get_settings
 from mailer_agent.llm import provider_v2 as llm_provider
 from mailer_agent.llm.prompts import wrap_untrusted_content
 from mailer_agent.llm.schemas import CLASSIFIER_JSON_SCHEMA
-from mailer_agent.models import Campaign, Contact
+from mailer_agent.models import Campaign, Contact, campaign_is_integration_managed
 from mailer_agent.semantic_models import (
     BuyingStage,
     Certainty,
@@ -282,6 +282,12 @@ def classify_prospect_reply(
     
     # Attempt LLM classification
     if not llm_provider.is_llm_available():
+        if campaign_is_integration_managed(campaign):
+            return ClassificationResult.from_failure(
+                reason=ClassificationFailureReason.PROVIDER_UNAVAILABLE,
+                details="No classification provider configured",
+                source="classifier",
+            )
         return _fallback_classification(inbound_body, "LLM not configured")
     
     try:

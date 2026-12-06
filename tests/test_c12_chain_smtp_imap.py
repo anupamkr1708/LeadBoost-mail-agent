@@ -482,8 +482,7 @@ def test_complete_lifecycle_provision_generate_send_reply_poll_conversation(
     )
     assert len(dovecot.unseen(imap_user)) == 1
 
-    # Inbound classification takes its deterministic fallback path (LLM unavailable), as in
-    # test_m3_imap_e2e; generation above already used the fake LLM.
+    # Missing classifier credentials place the managed reply on review hold.
     import mailer_agent.llm.provider_v2 as provider_module
 
     monkeypatch.setattr(provider_module, "is_llm_available", lambda: False)
@@ -508,6 +507,8 @@ def test_complete_lifecycle_provision_generate_send_reply_poll_conversation(
             row.in_reply_to_header == wire_message_id and row.body.strip() == REPLY_BODY
         )
         assert s.get(Mailbox, row.mailbox_id).organization_id == ORG
+        assert row.classification_success is False
+        assert s.get(Contact, contact_id).inbound_review_pending is True
         inbound_message_id = row.message_id_header
         snapshot = {
             "dispatch": [
