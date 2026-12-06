@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from typing import Optional
 
@@ -348,6 +349,23 @@ def classify_prospect_reply(
         )
 
 
+# "(Please) stop contacting me/us" as a complete sentence of its own. Deliberately narrow, because a match
+# is a permanent unsubscribe: it must start a sentence or paragraph (optionally after a greeting) and end
+# there, so "don't stop contacting me", "stop contacting me about pricing", questions and quoted ("> ")
+# lines (blanked before matching) do not match. Anything it misses is left to the LLM, or to the review hold when that fails.
+_QUOTED_LINE = re.compile(r"(?m)^[ \t]*>.*$")
+_STOP_CONTACT_REQUEST = re.compile(
+    r"(?:\A\s*|[.!]\s+|\n[ \t]*\n[ \t]*)"          # no \s* after the blank line: it backtracks badly
+    r"(?:(?:hi|hello|hey|dear)\b[^.!?,\n]{0,40},\s*)?"
+    r"(?:(?:please|pls|kindly)\s+)?"
+    r"stop\s+contacting\s+(?:me|us)"
+    r"(?:\s+(?:again|anymore|any\s+more|immediately|now))?"
+    r"(?:,?\s+(?:please|thanks|thank\s+you))?"
+    r"(?=[ \t]*(?:[.!]|\Z|\r?\n[ \t]*\r?\n))",
+    re.IGNORECASE,
+)
+
+
 def _check_unsubscribe_keywords(body: str) -> Optional[ClassificationResult]:
     """
     Rule-based safety net for unsubscribe requests -- see module
@@ -371,7 +389,8 @@ def _check_unsubscribe_keywords(body: str) -> Optional[ClassificationResult]:
         "do not contact",
     ]
 
-    if any(pattern in lowered for pattern in unsubscribe_patterns):
+    unquoted = _QUOTED_LINE.sub(">", body.replace("\r\n", "\n"))
+    if any(pattern in lowered for pattern in unsubscribe_patterns) or _STOP_CONTACT_REQUEST.search(unquoted):
         intent = SemanticIntent(
             intents=[IntentType.UNSUBSCRIBE, IntentType.NOT_INTERESTED],
             speech_act=SpeechAct.REJECTION,

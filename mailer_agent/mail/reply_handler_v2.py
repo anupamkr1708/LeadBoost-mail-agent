@@ -345,6 +345,12 @@ def _classify_and_apply_inbound(
         auto_submitted=email_in.auto_submitted,
     )
     
+    # Classification can take a long time, and an operator or another inbound may have changed the status
+    # meanwhile. Re-read it under a row lock before any transition: a transition computed from the stale value
+    # can be a no-op (losing a review hold) or overwrite one. Other pending changes on the contact are kept.
+    if contact_is_integration_managed(contact):
+        db.refresh(contact, attribute_names=["status"], with_for_update={"key_share": True})
+
     # Store classification result in message
     inbound_msg.classification_success = classification_result.success
     
@@ -402,9 +408,13 @@ def _classify_and_apply_inbound(
             f"{classification_result.failure_reason} - routing to human review"
         )
         
+        # Integration-managed contacts must reach needs_review from ANY non-suppressed state: that is what
+        # holds their managed sends (send_eligibility.py). Native contacts keep the NEEDS_HUMAN edges.
         transition_contact_state(
             contact,
-            StateTransitionEvent.NEEDS_HUMAN,
+            StateTransitionEvent.INBOUND_UNCLASSIFIED
+            if contact_is_integration_managed(contact)
+            else StateTransitionEvent.NEEDS_HUMAN,
             reason=f"Classification failed: {classification_result.failure_reason}"
         )
         contact.next_action_at = None

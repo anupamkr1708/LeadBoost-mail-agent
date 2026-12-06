@@ -15,6 +15,7 @@ from mailer_agent.db import get_db
 from mailer_agent.followup.engine import send_followup_if_due
 from mailer_agent.models import Campaign, Contact, contact_is_integration_managed
 from mailer_agent.schemas import ContactOut, ThreadOut
+from mailer_agent.send_eligibility import INBOUND_REVIEW_PENDING, contact_send_block
 from mailer_agent.state_machine import StateTransitionEvent, can_send_followup, transition_contact_state
 from mailer_agent.utils.datetime_utils import utcnow
 
@@ -45,6 +46,27 @@ def _get_contact_or_404(db: Session, contact_id: int, org_id: str) -> Contact:
     if not contact:
         raise HTTPException(status_code=404, detail="Contact not found")
     return contact
+
+
+def _lock_for_status_change(db: Session, contact: Contact) -> None:
+    """Re-read an integration-managed contact under a row lock, so a manual change waits for an inbound
+    transaction that is writing a review hold and then sees it, instead of overwriting it."""
+    if contact_is_integration_managed(contact):
+        db.refresh(contact, with_for_update={"key_share": True})
+
+
+def _inbound_review_pending(db: Session, contact: Contact) -> bool:
+    return contact_is_integration_managed(contact) and contact_send_block(db, contact.id) == INBOUND_REVIEW_PENDING
+
+
+def _refuse_while_review_pending(db: Session, contact: Contact) -> None:
+    """Pause and mark-won both leave needs_review, which would silently end the send hold. Neither is a
+    review of the reply, so only resume may end it."""
+    if _inbound_review_pending(db, contact):
+        raise HTTPException(
+            status_code=409,
+            detail="A reply that could not be classified awaits review for this contact; read the thread, then resume.",
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -84,6 +106,8 @@ def pause_contact(
 ):
     """Manually pause the sequence for a contact (uses state machine)."""
     contact = _get_contact_or_404(db, contact_id, org_id)
+    _lock_for_status_change(db, contact)
+    _refuse_while_review_pending(db, contact)
 
     success = transition_contact_state(
         contact,
@@ -111,8 +135,17 @@ def resume_contact(
     org_id: str = Depends(get_current_org_id),
     db: Session = Depends(get_db),
 ):
-    """Manually resume the sequence for a contact (uses state machine)."""
+    """Manually resume the sequence for a contact (uses state machine).
+
+    For an integration-managed contact this is also the operator's "I have read the unclassified reply"
+    decision that ends the send hold. It never removes a suppression-list entry, and a suppressed contact
+    has no way back. It does not re-send anything: a dispatch refused while held stays failed.
+    """
     contact = _get_contact_or_404(db, contact_id, org_id)
+    _lock_for_status_change(db, contact)
+    if _inbound_review_pending(db, contact):
+        # A hold derived on a row from an earlier release may sit on a state with no resume edge.
+        transition_contact_state(contact, StateTransitionEvent.INBOUND_UNCLASSIFIED, reason="Review on resume")
 
     success = transition_contact_state(
         contact,
@@ -184,6 +217,8 @@ def mark_won(
 ):
     """Mark a deal as closed-won (uses state machine)."""
     contact = _get_contact_or_404(db, contact_id, org_id)
+    _lock_for_status_change(db, contact)
+    _refuse_while_review_pending(db, contact)
 
     success = transition_contact_state(
         contact,

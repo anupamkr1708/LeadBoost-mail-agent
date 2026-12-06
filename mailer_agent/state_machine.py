@@ -38,6 +38,8 @@ class StateTransitionEvent(str, Enum):
     MANUAL_WON = "manual_won"
     MANUAL_LOST = "manual_lost"
     NEEDS_HUMAN = "needs_human"
+    # An inbound reply on an integration-managed contact could not be classified (see send_eligibility.py).
+    INBOUND_UNCLASSIFIED = "inbound_unclassified"
 
 
 # Valid state transitions map: current_state -> {event -> new_state}
@@ -151,6 +153,17 @@ STATE_TRANSITIONS: dict[str, dict[StateTransitionEvent, str]] = {
     },
     ContactStatus.SUPPRESSED.value: {},  # No transitions out - permanent
 }
+
+
+# NEEDS_HUMAN has no edge from several states (e.g. engaged), so it cannot be relied on to hold a contact
+# whose reply was never understood. INBOUND_UNCLASSIFIED reaches needs_review from every state except
+# suppressed (permanent) and needs_review (already held). Only integration-managed inbound handling emits
+# it; native contacts keep exactly the transitions above.
+for _status in ContactStatus:
+    if _status not in (ContactStatus.SUPPRESSED, ContactStatus.NEEDS_REVIEW):
+        STATE_TRANSITIONS.setdefault(_status.value, {})[StateTransitionEvent.INBOUND_UNCLASSIFIED] = (
+            ContactStatus.NEEDS_REVIEW.value
+        )
 
 
 class StateTransitionError(Exception):

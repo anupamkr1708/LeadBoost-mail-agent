@@ -4,6 +4,14 @@ Notable changes to the LeadBoost Mailer, newest first. Dates are merge dates on 
 tags yet; the exact commands are in [`docs/RELEASE_HYGIENE.md`](docs/RELEASE_HYGIENE.md#tags). Hosted acceptance is tracked in
 the SaaS repository, issue [#20](https://github.com/anupamkr1708/LeadBoost-saas/issues/20); nothing below claims it.
 
+## Unreleased
+
+- LeadBoost-managed sends are refused at the worker (no SMTP) for a contact marked `suppressed` with no list entry,
+  and while a failed classification of its inbound reply is unreviewed. `Please stop contacting me.` is now a
+  deterministic unsubscribe. Failed classification moves LeadBoost contacts to `needs_review` from every
+  non-suppressed state; `pause` and `mark-won` answer 409 until `resume`. No schema change. Open cases, including a
+  Mailer with no LLM configured: [`docs/OPTOUT_SUPPRESSION_TRACE.md`](docs/OPTOUT_SUPPRESSION_TRACE.md) section 4.
+
 ## Unreleased (V6C)
 
 - Release hygiene: weekly grouped Dependabot configuration (pip, GitHub Actions), this changelog, tag procedure.
